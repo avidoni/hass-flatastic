@@ -4,7 +4,7 @@
 # Home Assistant Flatastic Integration
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/custom-components/hacs)
-[![GitHub Release](https://img.shields.io/github/v/release/antontanderup/mediocre-hass-media-player-cards?color=blue)](https://github.com/avidoni/hass-flatastic/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/avidoni/hass-flatastic?color=blue)](https://github.com/avidoni/hass-flatastic/releases)
 [![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/avidoni/hass-flatastic/total)](https://github.com/avidoni/hass-flatastic/releases)
 
 
@@ -51,9 +51,13 @@ Creates a **to-do list** entity synced with your Flatastic shopping list. You ca
 ## Installation
 
 ### 1. Add Repository via HACS
-1. You should find it by searching "Flatastic" in the Home Assistant Community Store
-2. Click the install button!
-3. If you want to, already reboot Homeassistant, or go to the next step
+The integration is not (yet) part of the default HACS store, so add it as a custom repository:
+1. In Home Assistant open **HACS → ⋮ (top right) → Custom repositories**
+2. Repository: `avidoni/hass-flatastic`, Type: **Integration**, then click **Add**
+3. Search for "Flatastic" in HACS and click **Download**
+4. Restart Home Assistant (or continue with the next step and restart once at the end)
+
+The button above only works after the repository has been added this way.
 
 
 
@@ -75,9 +79,12 @@ sensor:
 todo:
   - platform: flatastic
     api_key: "your-x-api-key"
-````
+```
 
-** Restart Home Assistant after saving the file !!! **
+**Restart Home Assistant after saving the file!**
+
+Data is refreshed from Flatastic every minute.
+
 ---
 
 ## No Premium features used

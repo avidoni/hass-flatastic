@@ -1,9 +1,6 @@
 {
   "name": "Flatastic",
-  "domain": "flatastic",
-  "country": "CH",
-  "codeowners": ["@avidoni"],
+  "country": ["CH", "DE", "AT"],
   "homeassistant": "2025.1.1",
-  "persistent_directory": false,
-  "version": "1.0.0"
+  "render_readme": true
 }

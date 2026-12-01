@@ -1,2 +1,4 @@
 /sensor2.py
 /old
+__pycache__/
+.pytest_cache/

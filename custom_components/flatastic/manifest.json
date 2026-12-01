@@ -1,14 +1,12 @@
 {
   "domain": "flatastic",
   "name": "Flatastic",
-  "version": "1.0.0",
+  "codeowners": ["@avidoni"],
+  "dependencies": [],
   "documentation": "https://github.com/avidoni/hass-flatastic",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/avidoni/hass-flatastic/issues",
   "requirements": [],
-  "dependencies": [],
-  "codeowners": ["@avidoni"],
-  "config_flow": false,
-  "iot_class": "cloud_polling",
-  "integration_type": "integration",
-  "platforms": ["sensor", "todo"]
+  "version": "1.1.0"
 }
