@@ -114,7 +114,7 @@ class FlatasticTaskSensor(Entity):
 
     @property
     def icon(self):
-        return "mdi:clipboard-check"
+        return "mdi:clipboard-account"
 
     @property
     def name(self):
@@ -133,7 +133,12 @@ class FlatasticTaskSensor(Entity):
         return self._attributes
 
     async def async_update(self):
-        task = self._task
+        await self._data_fetcher.update_all()
+
+        # Always use the freshest task data; the dict from setup goes stale.
+        task = self._data_fetcher.get_task_by_id(self._task["id"]) or self._task
+        self._task = task
+
         user = self._data_fetcher.get_user_by_id(str(task.get("currentUser")))
         next_person = user.get("firstName") if user else "Unknown"
 
@@ -141,12 +146,14 @@ class FlatasticTaskSensor(Entity):
         last_done = int(task.get("lastDoneDate", 0))
         rotation_time_days = round(rotation_time / 86400, 2) if rotation_time > 0 else None
 
+        # State = who has to do the chore next
+        self._state = next_person
 
         if rotation_time == -1:
-            self._state = "If needed"
             self._attributes = {
                 "title": task.get("title"),
                 "next_person": next_person,
+                "status": "If needed",
                 "overdue": False,
                 "periodicity_days": None,
                 "points": int(task.get("points", 0)),
@@ -155,10 +162,10 @@ class FlatasticTaskSensor(Entity):
             next_due_timestamp = last_done + rotation_time
             due_date = datetime.fromtimestamp(next_due_timestamp)
             overdue = datetime.now() > due_date
-            self._state = "Overdue" if overdue else "Upcoming"
             self._attributes = {
                 "title": task.get("title"),
                 "next_person": next_person,
+                "status": "Overdue" if overdue else "Upcoming",
                 "due_date": due_date.isoformat(),
                 "overdue": overdue,
                 "periodicity_days": rotation_time_days,

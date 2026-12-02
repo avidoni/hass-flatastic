@@ -1,6 +1,8 @@
 # flatastic_api.py
 
+import asyncio
 import logging
+import time
 from datetime import datetime
 
 BASE_URL = "https://api.flatastic-app.com/index.php/api"
@@ -20,6 +22,9 @@ API_ENDPOINTS = {
 
 _LOGGER = logging.getLogger(__name__)
 
+# All entities share one fetcher; only hit the API once per interval.
+MIN_UPDATE_INTERVAL = 60  # seconds
+
 
 class FlatasticDataFetcher:
     def __init__(self, api_key, session):
@@ -33,6 +38,10 @@ class FlatasticDataFetcher:
         self.cashflow = []
         self.statistics = []
         self.shopping = []
+        self.wg_info = {}
+
+        self._last_update = 0.0
+        self._lock = asyncio.Lock()
 
     async def _fetch(self, endpoint_key):
         url = BASE_URL + API_ENDPOINTS[endpoint_key]
@@ -43,14 +52,41 @@ class FlatasticDataFetcher:
             _LOGGER.error("Flatastic API fetch error: %s", e)
             return []
 
-    async def update_all(self):
-        self.wg_info = await self._fetch("wg_info")
-        self.users = self.wg_info.get("flatmates", [])
-        self.tasks = await self._fetch("task_list")
-        self.cashflow = await self._fetch("cashflow")
-        self.statistics = await self._fetch("cashflow_statistics")
-        self.shopping = await self._fetch("shopping_list")
-        
+    async def update_all(self, force=False):
+        async with self._lock:
+            if not force and time.monotonic() - self._last_update < MIN_UPDATE_INTERVAL:
+                return
+            wg_info = await self._fetch("wg_info")
+            self.wg_info = wg_info if isinstance(wg_info, dict) else {}
+            self.users = self.wg_info.get("flatmates", [])
+            self.tasks = await self._fetch("task_list")
+            self.cashflow = await self._fetch("cashflow")
+            self.statistics = await self._fetch("cashflow_statistics")
+            self.shopping = await self._fetch("shopping_list")
+            self._last_update = time.monotonic()
+
+    async def complete_chore(self, chore_id):
+        """Mark a chore as done; Flatastic passes it on to the next flatmate."""
+        url = f"{BASE_URL}/chores/next"
+        try:
+            async with self.session.get(
+                url, headers=self.headers, params={"id": str(chore_id)}
+            ) as resp:
+                if resp.status == 200:
+                    return True
+                text = await resp.text()
+                _LOGGER.error(
+                    "Failed to complete chore ID %s: %s, response: %s",
+                    chore_id, resp.status, text,
+                )
+        except Exception as e:
+            _LOGGER.error("Error completing chore ID %s: %s", chore_id, e)
+        return False
+
+    def get_task_by_id(self, task_id):
+        task_id_str = str(task_id)
+        return next((t for t in self.tasks if str(t.get("id")) == task_id_str), None)
+
     @property
     def currency(self):
         return self.wg_info.get("currency", "€")
