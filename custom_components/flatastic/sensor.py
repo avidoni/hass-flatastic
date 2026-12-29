@@ -1,200 +1,171 @@
 # sensor.py
 
 import logging
-from datetime import datetime
-from homeassistant.helpers.entity import Entity
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from .flatastic_api import FlatasticDataFetcher
 
+import homeassistant.helpers.config_validation as cv
+import homeassistant.util.dt as dt_util
+import voluptuous as vol
+from homeassistant.components.sensor import PLATFORM_SCHEMA as SENSOR_PLATFORM_SCHEMA
+from homeassistant.components.sensor import SensorEntity
+from homeassistant.const import CONF_API_KEY
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+from . import async_get_coordinator
+
+PLATFORM_SCHEMA = SENSOR_PLATFORM_SCHEMA.extend({vol.Required(CONF_API_KEY): cv.string})
 
 _LOGGER = logging.getLogger(__name__)
 
+
 async def async_setup_platform(hass, config, async_add_entities, discovery_info=None):
-    api_key = config.get("api_key")
-    session = async_get_clientsession(hass)
-    data_fetcher = FlatasticDataFetcher(api_key, session)
+    coordinator = await async_get_coordinator(hass, config[CONF_API_KEY])
+    fetcher = coordinator.fetcher
 
-    await data_fetcher.update_all()
+    sensors = [FlatasticUserSensor(coordinator, user) for user in fetcher.users]
+    sensors += [FlatasticTaskSensor(coordinator, task) for task in fetcher.tasks]
+    sensors.append(FlatasticGenericSensor(coordinator, "Recent Cashflow", fetcher.get_recent_cashflow))
 
-    sensors = []
-
-    for user in data_fetcher.users:
-        sensors.append(FlatasticUserSensor(user, data_fetcher))
-
-    for task in data_fetcher.tasks:
-        sensors.append(FlatasticTaskSensor(task, data_fetcher))
-
-    sensors.append(FlatasticGenericSensor("Recent Cashflow", lambda: data_fetcher.get_recent_cashflow()))
-    # sensors.append(FlatasticGenericSensor("Shopping List", lambda: data_fetcher.get_shopping_list()))
-    # sensors.append(FlatasticGenericSensor("Cashflow Statistics", lambda: data_fetcher.get_cashflow_statistics()))
-
-    async_add_entities(sensors, True)
+    async_add_entities(sensors)
 
 
-class FlatasticUserSensor(Entity):
-    def __init__(self, user_data, data_fetcher):
-        self._user = user_data
-        self._data_fetcher = data_fetcher
-        self._name = f"Flatastic User {self._user['firstName']}"
-        self._state = None
+def _to_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
 
-    @property
-    def icon(self):
-        return "mdi:account"
 
-    @property
-    def name(self):
-        return self._name
+def _is_overdue(task, now_ts):
+    rotation_time = int(task.get("rotationTime", 0) or 0)
+    if rotation_time == -1:
+        return False
+    last_done = int(task.get("lastDoneDate", 0) or 0)
+    return now_ts > last_done + rotation_time
+
+
+class FlatasticUserSensor(CoordinatorEntity, SensorEntity):
+    _attr_icon = "mdi:account"
+
+    def __init__(self, coordinator, user_data):
+        super().__init__(coordinator)
+        self._user_id = str(user_data["id"])
+        self._attr_name = f"Flatastic User {user_data['firstName']}"
+        self._attr_unique_id = f"flatastic_user_{self._user_id}"
 
     @property
-    def unique_id(self):
-        return f"flatastic_user_{self._user['id']}"
+    def _user(self):
+        # Always read the latest data, not the snapshot from setup time.
+        return self.coordinator.fetcher.get_user_by_id(self._user_id)
 
-    
     @property
-    def state(self):
-        user_id = str(self._user["id"])
-        now = datetime.now()
+    def available(self):
+        return super().available and self._user is not None
 
-        # Get tasks assigned to this user
-        user_tasks = [t for t in self._data_fetcher.tasks if str(t.get("currentUser")) == user_id]
+    def _user_tasks(self):
+        return [
+            t for t in self.coordinator.fetcher.tasks
+            if str(t.get("currentUser")) == self._user_id
+        ]
 
-        # Count overdue tasks
-        overdue_count = 0
-        for task in user_tasks:
-            rotation_time = int(task.get("rotationTime", 0))
-            last_done = int(task.get("lastDoneDate", 0))
-
-            if rotation_time == -1:
-                continue
-
-            next_due = last_done + rotation_time
-            if now.timestamp() > next_due:
-                overdue_count += 1
+    @property
+    def native_value(self):
+        now_ts = dt_util.utcnow().timestamp()
+        overdue_count = sum(1 for t in self._user_tasks() if _is_overdue(t, now_ts))
 
         if overdue_count == 0:
             return "No overdue tasks"
-        elif overdue_count == 1:
+        if overdue_count == 1:
             return "1 overdue task"
-        else:
-            return f"{overdue_count} overdue tasks"
+        return f"{overdue_count} overdue tasks"
 
     @property
     def extra_state_attributes(self):
-        currency = self._data_fetcher.currency
-        user_id = str(self._user["id"])
-        tasks = [t for t in self._data_fetcher.tasks if str(t.get("currentUser")) == user_id]
-        task_titles = [t["title"] for t in tasks]
+        fetcher = self.coordinator.fetcher
+        currency = fetcher.currency
+        user = self._user or {}
 
-        user_paid_flows = [f for f in self._data_fetcher.cashflow if str(f.get("paidBy")) == user_id]
-        recent_flows = sorted(user_paid_flows, key=lambda f: f.get("date", 0), reverse=True)[:3]
-        flow_info = [f"{f['name']}: {f['totalSum']} {currency}" for f in recent_flows]
+        user_paid_flows = [f for f in fetcher.cashflow if str(f.get("paidBy")) == self._user_id]
+        recent_flows = sorted(user_paid_flows, key=lambda f: int(f.get("date", 0) or 0), reverse=True)[:3]
+        flow_info = [f"{f.get('name')}: {f.get('totalSum')} {currency}" for f in recent_flows]
 
-        balance_entry = next((s for s in self._data_fetcher.statistics if str(s["id"]) == user_id), {})
-        balance = balance_entry.get("balance", 0.0)
+        balance_entry = next((s for s in fetcher.statistics if str(s.get("id")) == self._user_id), {})
+        balance = _to_float(balance_entry.get("balance", 0.0))
 
         return {
-            "chore_points": self._user.get("chorePoints", 0),
+            "chore_points": user.get("chorePoints", 0),
             "balance": f"{balance:.2f} {currency}",
-            "assigned_tasks": task_titles,
+            "assigned_tasks": [t.get("title") for t in self._user_tasks()],
             "recent_cashflow": flow_info,
         }
 
-    async def async_update(self):
-        await self._data_fetcher.update_all()
 
+class FlatasticTaskSensor(CoordinatorEntity, SensorEntity):
+    _attr_icon = "mdi:clipboard-check"
 
-class FlatasticTaskSensor(Entity):
-    def __init__(self, task_data, data_fetcher):
-        self._task = task_data
-        self._data_fetcher = data_fetcher
-        self._name = f"Flatastic {self._task.get('title', 'Unknown')}"
-        self._state = None
-        self._attributes = {}
+    def __init__(self, coordinator, task_data):
+        super().__init__(coordinator)
+        self._task_id = str(task_data["id"])
+        self._attr_name = f"Flatastic {task_data.get('title', 'Unknown')}"
+        self._attr_unique_id = f"flatastic_task_{self._task_id}"
 
     @property
-    def icon(self):
-        return "mdi:clipboard-check"
+    def _task(self):
+        # Look the chore up by ID on every read so completions, rotations and
+        # point changes from the latest poll are reflected (issue #2).
+        return self.coordinator.fetcher.get_task_by_id(self._task_id)
 
     @property
-    def name(self):
-        return self._name
+    def available(self):
+        return super().available and self._task is not None
 
     @property
-    def unique_id(self):
-        return f"flatastic_task_{self._task['id']}"
-
-    @property
-    def state(self):
-        return self._state or "Unknown"
-
-    @property
-    def extra_state_attributes(self):
-        return self._attributes
-
-    async def async_update(self):
+    def native_value(self):
         task = self._task
-        user = self._data_fetcher.get_user_by_id(str(task.get("currentUser")))
-        next_person = user.get("firstName") if user else "Unknown"
-
-        rotation_time = int(task.get("rotationTime", 0))
-        last_done = int(task.get("lastDoneDate", 0))
-        rotation_time_days = round(rotation_time / 86400, 2) if rotation_time > 0 else None
-
-
-        if rotation_time == -1:
-            self._state = "If needed"
-            self._attributes = {
-                "title": task.get("title"),
-                "next_person": next_person,
-                "overdue": False,
-                "periodicity_days": None,
-                "points": int(task.get("points", 0)),
-            }
-        else:
-            next_due_timestamp = last_done + rotation_time
-            due_date = datetime.fromtimestamp(next_due_timestamp)
-            overdue = datetime.now() > due_date
-            self._state = "Overdue" if overdue else "Upcoming"
-            self._attributes = {
-                "title": task.get("title"),
-                "next_person": next_person,
-                "due_date": due_date.isoformat(),
-                "overdue": overdue,
-                "periodicity_days": rotation_time_days,
-                "points": int(task.get("points", 0)),
-            }
-
-
-class FlatasticGenericSensor(Entity):
-    def __init__(self, name, data_getter):
-        self._name = f"Flatastic {name}"
-        self._getter = data_getter
-        self._state = None
-        self._attributes = {}
-
-    @property
-    def name(self):
-        return self._name
-
-    @property
-    def unique_id(self):
-        return f"flatastic_generic_{self._name.lower().replace(' ', '_')}"
-
-    @property
-    def state(self):
-        return self._state or "ok"
+        if task is None:
+            return None
+        if int(task.get("rotationTime", 0) or 0) == -1:
+            return "If needed"
+        return "Overdue" if _is_overdue(task, dt_util.utcnow().timestamp()) else "Upcoming"
 
     @property
     def extra_state_attributes(self):
-        return self._attributes
+        task = self._task
+        if task is None:
+            return {}
 
-    async def async_update(self):
-        try:
-            data = self._getter()
-            self._state = str(len(data)) if isinstance(data, list) else "ok"
-            self._attributes = {"items": data}
-        except Exception as e:
-            _LOGGER.error("Flatastic sensor update error for %s: %s", self._name, e)
-            self._state = "error"
-            self._attributes = {}
+        user = self.coordinator.fetcher.get_user_by_id(task.get("currentUser"))
+        rotation_time = int(task.get("rotationTime", 0) or 0)
+        attributes = {
+            "title": task.get("title"),
+            "next_person": user.get("firstName") if user else "Unknown",
+            "overdue": False,
+            "periodicity_days": None,
+            "points": int(task.get("points", 0) or 0),
+        }
+
+        if rotation_time != -1:
+            last_done = int(task.get("lastDoneDate", 0) or 0)
+            due_date = dt_util.as_local(dt_util.utc_from_timestamp(last_done + rotation_time))
+            attributes.update(
+                due_date=due_date.isoformat(),
+                overdue=_is_overdue(task, dt_util.utcnow().timestamp()),
+                periodicity_days=round(rotation_time / 86400, 2) if rotation_time > 0 else None,
+            )
+        return attributes
+
+
+class FlatasticGenericSensor(CoordinatorEntity, SensorEntity):
+    def __init__(self, coordinator, name, data_getter):
+        super().__init__(coordinator)
+        self._attr_name = f"Flatastic {name}"
+        self._attr_unique_id = f"flatastic_generic_{self._attr_name.lower().replace(' ', '_')}"
+        self._getter = data_getter
+
+    @property
+    def native_value(self):
+        data = self._getter()
+        return str(len(data)) if isinstance(data, list) else "ok"
+
+    @property
+    def extra_state_attributes(self):
+        return {"items": self._getter()}
